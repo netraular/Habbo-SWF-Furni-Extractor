@@ -130,8 +130,8 @@ namespace Chroma
 
             foreach (XmlNode assetNode in assets)
             {
-                var x = int.Parse(assetNode.Attributes?["x"]?.InnerText ?? "0");
-                var y = int.Parse(assetNode.Attributes?["y"]?.InnerText ?? "0");
+                int.TryParse(assetNode.Attributes?["x"]?.InnerText, out var x);
+                int.TryParse(assetNode.Attributes?["y"]?.InnerText, out var y);
                 string? imageName = assetNode.Attributes?["name"]?.InnerText;
                 if (string.IsNullOrEmpty(imageName)) continue;
 
@@ -483,26 +483,34 @@ namespace Chroma
             string size = IsSmallFurni ? "32" : "64";
             XmlNodeList? animations = xmlData.SelectNodes($"//visualizationData/visualization[@size='{size}']/animations/animation");
             if (animations == null || animations.Count == 0) { MaxStates = 1; return; }
-            
-            this.MaxStates = animations.Cast<XmlNode>().Max(n => int.Parse(n.Attributes!["id"]!.InnerText)) + 1;
-            
+
+            this.MaxStates = animations.Cast<XmlNode>()
+                .Select(n => int.TryParse(n.Attributes?["id"]?.InnerText, out var v) ? v : 0)
+                .DefaultIfEmpty(0).Max() + 1;
+
             foreach (XmlNode animationNode in animations)
             {
-                int animId = int.Parse(animationNode.Attributes?["id"]?.InnerText ?? "0");
+                int animId = int.TryParse(animationNode.Attributes?["id"]?.InnerText, out var parsedAnimId) ? parsedAnimId : 0;
                 foreach (XmlNode layerNode in animationNode.SelectNodes("animationLayer")!)
                 {
-                    int layerId = int.Parse(layerNode.Attributes?["id"]?.InnerText ?? "0");
+                    int layerId = int.TryParse(layerNode.Attributes?["id"]?.InnerText, out var parsedLayerId) ? parsedLayerId : 0;
                     if (!this.Animations.ContainsKey(layerId)) this.Animations.Add(layerId, new ChromaAnimation());
                     if (!this.Animations[layerId].States.ContainsKey(animId))
                     {
                         var frame = new ChromaFrame();
-                        if (layerNode.Attributes?["frameRepeat"] != null) frame.FramesPerSecond = int.Parse(layerNode.Attributes["frameRepeat"]!.InnerText);
+                        // frameRepeat may be a decimal (e.g. "1.5") in some furni; parse it culture-invariant and round.
+                        if (double.TryParse(layerNode.Attributes?["frameRepeat"]?.InnerText,
+                                System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var frameRepeat))
+                            frame.FramesPerSecond = (int)Math.Round(frameRepeat);
                         var frameSequenceNode = layerNode.SelectSingleNode("sequence") ?? layerNode.SelectSingleNode("frameSequence");
                         if (frameSequenceNode != null)
                         {
                             foreach (XmlNode frameNode in frameSequenceNode.SelectNodes("frame")!)
                             {
-                                frame.Frames.Add(frameNode.Attributes!["id"]!.InnerText);
+                                // Skip non-numeric frame ids (some furni contain id="NaN"),
+                                // otherwise the downstream int.Parse of the frame sequence throws.
+                                var frameIdText = frameNode.Attributes?["id"]?.InnerText;
+                                if (int.TryParse(frameIdText, out _)) frame.Frames.Add(frameIdText!);
                             }
                         }
                         this.Animations[layerId].States.Add(animId, frame);
