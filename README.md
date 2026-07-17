@@ -1,5 +1,9 @@
 # SimpleExtractor - Advanced Habbo Furniture Extractor
 
+> **Step 2 of the [habbo-furni-asset-pipeline](https://github.com/netraular/habbo-furni-asset-pipeline).**
+> Turns Habbo furni `.swf` files into ready-to-use **PNG/GIF renders** (all
+> directions, colors, shadows) plus a structured `furni.json`. Also usable standalone.
+
 SimpleExtractor is a powerful command-line tool for .NET designed to extract, process, and render Habbo Hotel furniture assets from their original SWF files. It goes beyond simple asset dumping by generating a structured `furni.json`, rendering static images in multiple directions, creating animated GIFs, and handling all color variations and shadow options automatically.
 
 This tool is built for performance, utilizing parallel processing to handle large batches of SWF files quickly and efficiently.
