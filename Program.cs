@@ -85,6 +85,8 @@ namespace SimpleExtractor
 
             // Dictionary to store rendering offsets
             var renderOffsets = new Dictionary<string, Point>();
+            // Per-variant animation geometry, keyed the same way as renderOffsets.
+            var animations = new Dictionary<string, AnimationResult>();
 
             try
             {
@@ -134,19 +136,20 @@ namespace SimpleExtractor
                             }
                         }
                         
-                        // Animation logic remains, its offset is not saved for now.
+                        // Animations are only modelled front-facing (direction 2).
                         string animationDir = Path.Combine(furniOutputDirectory, "animations");
                         Directory.CreateDirectory(animationDir);
                         masterFurniture.RenderDirection = 2;
                         masterFurniture.ColourId = colorId;
                         masterFurniture.RenderShadows = renderWithShadows;
                         masterFurniture.IsIcon = false;
-                        string gifFilenameBase = $"{furniName}_animation";
-                        if (colorId > -1) gifFilenameBase += $"_{colorId}";
-                        if (!renderWithShadows) gifFilenameBase += "_no_sd";
-                        string gifFullPath = Path.Combine(animationDir, gifFilenameBase + ".gif");
-                        masterFurniture.GenerateAnimationGif(gifFullPath, furniName); 
-                        masterFurniture.GenerateAnimationFrames(gifFullPath, furniName);
+                        string animFilenameBase = $"{furniName}_animation";
+                        if (colorId > -1) animFilenameBase += $"_{colorId}";
+                        if (!renderWithShadows) animFilenameBase += "_no_sd";
+                        string gifFullPath = Path.Combine(animationDir, animFilenameBase + ".gif");
+                        string sheetFullPath = Path.Combine(animationDir, animFilenameBase + "_sheet.png");
+                        var animation = masterFurniture.GenerateAnimation(gifFullPath, sheetFullPath, furniName);
+                        if (animation != null) animations[animFilenameBase] = animation;
                     }
 
                     Logger.Log($"   [{furniName}] Phase 4: Rendering icon for color ID: {colorId}...");
@@ -173,6 +176,16 @@ namespace SimpleExtractor
                 string json = JsonConvert.SerializeObject(renderOffsets, Newtonsoft.Json.Formatting.Indented);
                 File.WriteAllText(renderDataPath, json);
                 Logger.Log($"      [{furniName}] Render data saved to renderdata.json");
+
+                // Animation geometry, alongside it and keyed the same way. Only
+                // written when the furni animates at all, so its presence is the
+                // signal that `animations/` holds something worth reading.
+                if (animations.Any())
+                {
+                    string framesPath = Path.Combine(furniOutputDirectory, "animations", "frames.json");
+                    File.WriteAllText(framesPath, JsonConvert.SerializeObject(animations, Newtonsoft.Json.Formatting.Indented));
+                    Logger.Log($"      [{furniName}] Animation data saved to animations/frames.json");
+                }
 
                 Logger.Info($"   -> {furniName} completed successfully!");
             }

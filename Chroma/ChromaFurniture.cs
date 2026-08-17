@@ -21,6 +21,27 @@ namespace Chroma
         public Point Offset { get; set; }
     }
 
+    /// <summary>
+    /// What a consumer needs to play an animation back: the sheet's geometry,
+    /// the tempo, and where the sequence sits relative to the furni's origin.
+    ///
+    /// The offset uses the same convention as <see cref="RenderResult.Offset"/>
+    /// (and therefore renderdata.json), so an animation is anchored on a tile
+    /// exactly the way a static render is.
+    /// </summary>
+    public class AnimationResult
+    {
+        public int FrameCount { get; set; }
+        public int FrameWidth { get; set; }
+        public int FrameHeight { get; set; }
+        /// <summary>Frames per row in the sheet; the last row may be short.</summary>
+        public int Columns { get; set; }
+        /// <summary>How many 24 fps ticks each frame is held for.</summary>
+        public int FrameRepeat { get; set; }
+        public int DelayMs { get; set; }
+        public Point Offset { get; set; }
+    }
+
     public class ChromaFurniture : IDisposable
     {
         // --- PROPERTIES ---
@@ -253,40 +274,35 @@ namespace Chroma
         }
 
         // --- ANIMATION LOGIC ---
-        public void GenerateAnimationFrames(string baseFilename, string furniName)
-        {
-            var bestAnimationState = Animations.Values.SelectMany(anim => anim.States).OrderByDescending(state => state.Value.Frames.Count).FirstOrDefault();
-            if (bestAnimationState.Value == null || bestAnimationState.Value.Frames.Count <= 1)
-            {
-                return;
-            }
 
-            int animationId = bestAnimationState.Key;
-            var animationSequence = bestAnimationState.Value.Frames;
+        /// <summary>
+        /// Widest a sprite sheet may get before it wraps onto another row.
+        /// Long sequences (the library tops out at 1528 frames) would otherwise
+        /// produce a strip no decoder wants to touch.
+        /// </summary>
+        private const int MAX_SHEET_WIDTH = 2048;
 
-            string frameDir = Path.Combine(Path.GetDirectoryName(baseFilename)!, "frames");
-            Directory.CreateDirectory(frameDir);
-
-            SimpleExtractor.Logger.Log($"         -> [{furniName}] Saving individual frames to: {frameDir}");
-
-            for (int i = 0; i < animationSequence.Count; i++)
-            {
-                using var frameImage = RenderAnimationFrame(i, animationId, trim: true);
-                if (frameImage != null)
-                {
-                    string frameFilename = $"{Path.GetFileNameWithoutExtension(baseFilename)}_frame_{i:D2}.png";
-                    frameImage.SaveAsPng(Path.Combine(frameDir, frameFilename));
-                }
-            }
-        }
-
-        public void GenerateAnimationGif(string outputGifPath, string furniName)
+        /// <summary>
+        /// Render the animation once and write it out as both a GIF and a sprite
+        /// sheet, returning what a player needs to step through the sheet.
+        ///
+        /// The two outputs MUST share a canvas. Every frame is rendered untrimmed
+        /// and then cropped to one master bounding box — the union of all the
+        /// frames' own boxes — so frame N of the sheet and frame N of the GIF are
+        /// the same pixels in the same place.
+        ///
+        /// That shared crop is the whole point of doing this here. Trimming each
+        /// frame to its own box (which is what this used to do) throws away where
+        /// the box was, and nothing downstream can put it back: the offsets exist
+        /// nowhere else, and a sequence reassembled without them visibly jitters.
+        /// </summary>
+        public AnimationResult? GenerateAnimation(string outputGifPath, string outputSheetPath, string furniName)
         {
             var bestAnimationState = Animations.Values.SelectMany(anim => anim.States).OrderByDescending(state => state.Value.Frames.Count).FirstOrDefault();
             if (bestAnimationState.Value == null || bestAnimationState.Value.Frames.Count <= 1)
             {
                 SimpleExtractor.Logger.Log($"         -> [{furniName}] Does not have valid animation sequences.");
-                return;
+                return null;
             }
 
             int animationId = bestAnimationState.Key;
@@ -294,8 +310,10 @@ namespace Chroma
             int frameRepeat = bestAnimationState.Value.FramesPerSecond > 0 ? bestAnimationState.Value.FramesPerSecond : 4;
             int frameDelay = (int)Math.Round(frameRepeat * 4.16);
 
-            SimpleExtractor.Logger.Log($"         -> [{furniName}] Generating GIF from anim. ID={animationId} with {animationSequence.Count} frames (speed: {frameRepeat})...");
-            
+            SimpleExtractor.Logger.Log($"         -> [{furniName}] Rendering anim. ID={animationId} with {animationSequence.Count} frames (speed: {frameRepeat})...");
+
+            // One render pass feeds both outputs. This used to run twice, once
+            // per output, for identical pixels.
             var fullSizeFrames = new List<Image<Rgba32>>();
             for (int i = 0; i < animationSequence.Count; i++)
             {
@@ -307,7 +325,7 @@ namespace Chroma
             {
                 SimpleExtractor.Logger.Log($"         -> [{furniName}] Could not generate enough frames for the animation.");
                 fullSizeFrames.ForEach(f => f.Dispose());
-                return;
+                return null;
             }
 
             var masterBoundingBox = FindBoundingBox(fullSizeFrames[0], Color.Transparent);
@@ -316,29 +334,81 @@ namespace Chroma
                 masterBoundingBox = Rectangle.Union(masterBoundingBox, FindBoundingBox(fullSizeFrames[i], Color.Transparent));
             }
 
-            using (var finalGif = new Image<Rgba32>(masterBoundingBox.Width, masterBoundingBox.Height))
+            try
             {
-                var gifMetadata = finalGif.Metadata.GetGifMetadata();
-                gifMetadata.RepeatCount = 0;
+                WriteAnimationGif(outputGifPath, fullSizeFrames, masterBoundingBox, frameDelay);
+                int columns = WriteAnimationSheet(outputSheetPath, fullSizeFrames, masterBoundingBox);
 
-                foreach (var fullFrame in fullSizeFrames)
+                SimpleExtractor.Logger.Log($"            -> [{furniName}] Animation saved to: {Path.GetFileName(outputGifPath)} + {Path.GetFileName(outputSheetPath)}");
+
+                // The frames were rendered on the full canvas around a centred
+                // origin, so the sequence's anchor is that origin measured from
+                // the corner the master box was cropped at.
+                var origin = new Point(CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2);
+                return new AnimationResult
                 {
-                    using (var croppedFrame = fullFrame.Clone(ctx => ctx.Crop(masterBoundingBox)))
-                    {
-                        var frameMetadata = croppedFrame.Frames.RootFrame.Metadata.GetGifMetadata();
-                        frameMetadata.FrameDelay = frameDelay;
-                        frameMetadata.DisposalMethod = GifDisposalMethod.RestoreToBackground;
+                    FrameCount = fullSizeFrames.Count,
+                    FrameWidth = masterBoundingBox.Width,
+                    FrameHeight = masterBoundingBox.Height,
+                    Columns = columns,
+                    FrameRepeat = frameRepeat,
+                    DelayMs = (int)Math.Round(frameRepeat * 41.6),
+                    Offset = new Point(origin.X - masterBoundingBox.X, origin.Y - masterBoundingBox.Y),
+                };
+            }
+            finally
+            {
+                fullSizeFrames.ForEach(f => f.Dispose());
+            }
+        }
 
-                        finalGif.Frames.AddFrame(croppedFrame.Frames.RootFrame);
-                    }
+        private void WriteAnimationGif(string outputGifPath, List<Image<Rgba32>> fullSizeFrames, Rectangle masterBoundingBox, int frameDelay)
+        {
+            using var finalGif = new Image<Rgba32>(masterBoundingBox.Width, masterBoundingBox.Height);
+            var gifMetadata = finalGif.Metadata.GetGifMetadata();
+            gifMetadata.RepeatCount = 0;
+
+            foreach (var fullFrame in fullSizeFrames)
+            {
+                using (var croppedFrame = fullFrame.Clone(ctx => ctx.Crop(masterBoundingBox)))
+                {
+                    var frameMetadata = croppedFrame.Frames.RootFrame.Metadata.GetGifMetadata();
+                    frameMetadata.FrameDelay = frameDelay;
+                    frameMetadata.DisposalMethod = GifDisposalMethod.RestoreToBackground;
+
+                    finalGif.Frames.AddFrame(croppedFrame.Frames.RootFrame);
                 }
-                
-                finalGif.Frames.RemoveFrame(0);
-                finalGif.SaveAsGif(outputGifPath);
             }
 
-            fullSizeFrames.ForEach(f => f.Dispose());
-            SimpleExtractor.Logger.Log($"            -> [{furniName}] Animation GIF saved to: {Path.GetFileName(outputGifPath)}");
+            // Drop the blank root frame the image was constructed with.
+            finalGif.Frames.RemoveFrame(0);
+            finalGif.SaveAsGif(outputGifPath);
+        }
+
+        /// <summary>
+        /// Lay every frame into one PNG, left to right and top to bottom, and
+        /// return how many went on a row. Cells are the master box, so a player
+        /// steps by whole multiples of it and never has to measure anything.
+        /// </summary>
+        private int WriteAnimationSheet(string outputSheetPath, List<Image<Rgba32>> fullSizeFrames, Rectangle masterBoundingBox)
+        {
+            int frameW = masterBoundingBox.Width;
+            int frameH = masterBoundingBox.Height;
+
+            int perRow = Math.Max(1, MAX_SHEET_WIDTH / Math.Max(1, frameW));
+            int columns = Math.Min(fullSizeFrames.Count, perRow);
+            int rows = (int)Math.Ceiling(fullSizeFrames.Count / (double)columns);
+
+            using var sheet = new Image<Rgba32>(columns * frameW, rows * frameH);
+            for (int i = 0; i < fullSizeFrames.Count; i++)
+            {
+                using var cropped = fullSizeFrames[i].Clone(ctx => ctx.Crop(masterBoundingBox));
+                var at = new Point((i % columns) * frameW, (i / columns) * frameH);
+                sheet.Mutate(ctx => ctx.DrawImage(cropped, at, 1f));
+            }
+
+            sheet.SaveAsPng(outputSheetPath);
+            return columns;
         }
 
         private List<ChromaAsset> CreateBuildQueueForAnimationFrame(int timelineIndex, int animationId)
