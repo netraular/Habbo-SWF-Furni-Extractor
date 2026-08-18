@@ -275,12 +275,20 @@ namespace Chroma
 
         // --- ANIMATION LOGIC ---
 
-        /// <summary>
-        /// Widest a sprite sheet may get before it wraps onto another row.
-        /// Long sequences (the library tops out at 1528 frames) would otherwise
-        /// produce a strip no decoder wants to touch.
-        /// </summary>
-        private const int MAX_SHEET_WIDTH = 2048;
+        // Sheets are packed roughly square rather than to any fixed width.
+        //
+        // A single row is what the device's existing sheet convention assumes,
+        // and it does not survive this library: the longest animation is 757
+        // frames of 279px, which is a 211,203px strip. But capping the *width*
+        // alone just moves the problem — 7 columns of that piece is 109 rows
+        // and a 30,000px-tall sheet, equally undecodable.
+        //
+        // Squaring it minimises the larger of the two dimensions, which is the
+        // one every decoder has a limit on. That piece comes out ~7,250 x
+        // 7,500 instead, inside what a browser will allocate.
+        //
+        // It does not make a huge animation small — 757 frames is 53 Mpx
+        // however it is arranged — and that remains a real cost for the device.
 
         /// <summary>
         /// Render the animation once and write it out as both a GIF and a sprite
@@ -389,14 +397,19 @@ namespace Chroma
         /// Lay every frame into one PNG, left to right and top to bottom, and
         /// return how many went on a row. Cells are the master box, so a player
         /// steps by whole multiples of it and never has to measure anything.
+        /// The grid is packed roughly square — see the note by the constants.
         /// </summary>
         private int WriteAnimationSheet(string outputSheetPath, List<Image<Rgba32>> fullSizeFrames, Rectangle masterBoundingBox)
         {
             int frameW = masterBoundingBox.Width;
             int frameH = masterBoundingBox.Height;
 
-            int perRow = Math.Max(1, MAX_SHEET_WIDTH / Math.Max(1, frameW));
-            int columns = Math.Min(fullSizeFrames.Count, perRow);
+            // Columns that make the sheet as close to square as the cell shape
+            // allows: n cells of w x h pack into a square at sqrt(n * h / w)
+            // across. That minimises the larger side, which is the side every
+            // decoder has a ceiling on.
+            int columns = (int)Math.Round(Math.Sqrt(fullSizeFrames.Count * (double)frameH / Math.Max(1, frameW)));
+            columns = Math.Clamp(columns, 1, fullSizeFrames.Count);
             int rows = (int)Math.Ceiling(fullSizeFrames.Count / (double)columns);
 
             using var sheet = new Image<Rgba32>(columns * frameW, rows * frameH);
